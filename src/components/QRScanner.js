@@ -1,263 +1,466 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { BrowserMultiFormatReader } from "@zxing/library";
-import axios from "axios";
-import Sidebar from "../components/Sidebar";
+import React, { useRef, useEffect, useState } from 'react';
+import jsQR from 'jsqr';
 
-const QRScanner = ({ userType, userData, onSignOut, sidebarVisible, setSidebarVisible }) => {
-  const location = useLocation();
-  const { eventId, eventQRCode, eventName } = location.state || {};
-  
-  // Refs
+const QRScanner = ({ onScan, onClose, darkMode }) => {
   const videoRef = useRef(null);
-  const codeReader = useRef(new BrowserMultiFormatReader());
-  const scanInterval = useRef(null);
-  const isMounted = useRef(true);
+  const canvasRef = useRef(null);
+  const streamRef = useRef(null);
+  const animationFrameRef = useRef(null);
+  
+  const [error, setError] = useState(null);
+  const [scanning, setScanning] = useState(false);
+  const [hasPermission, setHasPermission] = useState(null); // null = not determined yet
+  const [isScanningActive, setIsScanningActive] = useState(true);
 
-  // State
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanResult, setScanResult] = useState(null);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState(false);
-  const [cameraReady, setCameraReady] = useState(false);
-  const [isLoadingCamera, setIsLoadingCamera] = useState(false);
+  useEffect(() => {
+    startCamera();
+    
+    return () => {
+      cleanup();
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Verify and record attendance
-  const verifyAndRecord = useCallback(async (scannedCode) => {
+  const cleanup = () => {
+    setIsScanningActive(false);
+    setScanning(false);
+    
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
+    
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => {
+        track.stop();
+      });
+      streamRef.current = null;
+    }
+  };
+
+  const startCamera = async () => {
     try {
-      if (scannedCode !== eventQRCode) {
-        throw new Error("Invalid QR code for this event");
+      setError(null);
+      
+      // Check if browser supports getUserMedia
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setError('Camera access is not supported in this browser');
+        setHasPermission(false);
+        return;
       }
 
-      const response = await axios.post(
-        'http://localhost:8080/api/attendance',
-        {
-          eventId,
-          userId: userData.id,
-          code: scannedCode
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('authToken')}`
-          }
+      // Request camera permission with better constraints
+      const constraints = {
+        video: {
+          facingMode: { ideal: 'environment' }, // Prefer back camera
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
         }
-      );
+      };
 
-      if (isMounted.current) {
-        setSuccess(true);
-        setScanResult({
-          eventName,
-          userName: `${userData.firstName} ${userData.lastName}`,
-          timestamp: new Date().toLocaleString()
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      streamRef.current = stream;
+      
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        setHasPermission(true);
+        
+        // Wait for video to be ready
+        await new Promise((resolve) => {
+          videoRef.current.onloadedmetadata = () => {
+            resolve();
+          };
         });
+        
+        await videoRef.current.play();
+        setScanning(true);
+        startQRScanning();
+      }
+      
+    } catch (err) {
+      console.error('Error accessing camera:', err);
+      setHasPermission(false);
+      
+      if (err.name === 'NotAllowedError') {
+        setError('Camera access denied. Please allow camera permissions in your browser settings.');
+      } else if (err.name === 'NotFoundError') {
+        setError('No camera found on this device.');
+      } else if (err.name === 'NotReadableError') {
+        setError('Camera is already in use by another application.');
+      } else if (err.name === 'OverconstrainedError') {
+        setError('Camera constraints could not be satisfied. Please try a different camera.');
+      } else {
+        setError('Cannot access camera: ' + err.message);
+      }
+    }
+  };
 
-        setTimeout(() => {
-          if (isMounted.current) {
-            setSuccess(false);
+  const startQRScanning = () => {
+    if (!isScanningActive) return;
+    
+    const scanFrame = () => {
+      if (!isScanningActive || !scanning || !videoRef.current || 
+          videoRef.current.readyState !== videoRef.current.HAVE_ENOUGH_DATA) {
+        if (isScanningActive) {
+          animationFrameRef.current = requestAnimationFrame(scanFrame);
+        }
+        return;
+      }
+      
+      try {
+        const video = videoRef.current;
+        const canvas = canvasRef.current;
+        
+        if (!canvas || !video) {
+          if (isScanningActive) {
+            animationFrameRef.current = requestAnimationFrame(scanFrame);
           }
+          return;
+        }
+
+        const context = canvas.getContext('2d');
+        
+        // Set canvas dimensions to match video
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        
+        if (canvas.width === 0 || canvas.height === 0) {
+          if (isScanningActive) {
+            animationFrameRef.current = requestAnimationFrame(scanFrame);
+          }
+          return;
+        }
+        
+        // Draw video frame to canvas
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        
+        // Get image data for QR code detection
+        const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+        
+        // Use jsQR library to detect QR codes
+        const code = jsQR(imageData.data, imageData.width, imageData.height, {
+          inversionAttempts: 'dontInvert',
+        });
+        
+        if (code && code.data) {
+          console.log('QR Code detected:', code.data);
+          setIsScanningActive(false);
+          
+          // Process the QR code data
+          processQRCode(code.data);
+          return;
+        }
+      } catch (err) {
+        console.error('QR detection error:', err);
+      }
+      
+      if (isScanningActive) {
+        animationFrameRef.current = requestAnimationFrame(scanFrame);
+      }
+    };
+    
+    animationFrameRef.current = requestAnimationFrame(scanFrame);
+  };
+
+  const processQRCode = (qrData) => {
+    try {
+      // Try to extract a 6-character code from various formats
+      let extractedCode = null;
+      
+      // Case 1: Direct 6-character code
+      if (/^[A-Z0-9]{6}$/i.test(qrData)) {
+        extractedCode = qrData.toUpperCase();
+      }
+      // Case 2: URL with code parameter
+      else if (qrData.includes('code=')) {
+        try {
+          const url = new URL(qrData);
+          extractedCode = url.searchParams.get('code');
+          if (extractedCode && extractedCode.length === 6) {
+            extractedCode = extractedCode.toUpperCase();
+          } else {
+            extractedCode = null;
+          }
+        } catch (e) {
+          console.error('Error parsing URL from QR code:', e);
+        }
+      }
+      // Case 3: JSON format (if your app uses that)
+      else if (qrData.startsWith('{') && qrData.endsWith('}')) {
+        try {
+          const data = JSON.parse(qrData);
+          if (data.code && data.code.length === 6) {
+            extractedCode = data.code.toUpperCase();
+          }
+        } catch (e) {
+          console.error('Error parsing JSON from QR code:', e);
+        }
+      }
+      
+      if (extractedCode && extractedCode.length === 6) {
+        onScan(extractedCode);
+      } else {
+        setError('Invalid QR code format. Expected a 6-character registration code.');
+        setTimeout(() => {
+          setError(null);
+          setIsScanningActive(true);
+          startQRScanning();
         }, 3000);
       }
     } catch (err) {
-      if (isMounted.current) {
-        setError(err.response?.data?.message || err.message);
-      }
+      console.error('Error processing QR code:', err);
+      setError('Failed to process QR code: ' + err.message);
+      setTimeout(() => {
+        setError(null);
+        setIsScanningActive(true);
+        startQRScanning();
+      }, 3000);
     }
-  }, [eventId, eventQRCode, eventName, userData]);
+  };
 
-  // Handle QR code detection
-  const handleScan = useCallback(() => {
-    if (!isScanning || !cameraReady || !isMounted.current) return;
+  const handleRetry = () => {
+    setError(null);
+    setHasPermission(null);
+    setScanning(false);
+    setIsScanningActive(true);
+    cleanup();
+    setTimeout(() => {
+      startCamera();
+    }, 100);
+  };
 
-    codeReader.current.decodeFromVideoElement(videoRef.current, (result, err) => {
-      if (result && isMounted.current) {
-        clearInterval(scanInterval.current);
-        verifyAndRecord(result.getText());
-      }
-      if (err && !(err instanceof Error) && isMounted.current) {
-        console.debug("Scan error:", err);
-      }
-    });
-  }, [isScanning, cameraReady, verifyAndRecord]);
-
-  // Start camera and scanning
-  const startScanner = useCallback(async () => {
-    try {
-      if (!isMounted.current) return;
-      
-      setError("");
-      setCameraReady(false);
-      setIsLoadingCamera(true);
-      
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "environment",
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
-        }
-      });
-
-      if (isMounted.current && videoRef.current) {
-        videoRef.current.srcObject = stream;
-        
-        try {
-          await videoRef.current.play();
-          if (isMounted.current) {
-            setCameraReady(true);
-            setIsScanning(true);
-          }
-        } catch (playErr) {
-          if (isMounted.current) {
-            console.error("Play error:", playErr);
-            setError(`Camera error: ${playErr.message}`);
-            stream.getTracks().forEach(track => track.stop());
-          }
-        } finally {
-          if (isMounted.current) {
-            setIsLoadingCamera(false);
-          }
-        }
-      }
-    } catch (err) {
-      if (isMounted.current) {
-        console.error("Camera access error:", err);
-        setError(`Camera access error: ${err.message}`);
-        setCameraReady(false);
-        setIsLoadingCamera(false);
-      }
-    }
-  }, []);
-
-  // Initialize scanner
-  useEffect(() => {
-    if (!eventId || !eventQRCode) {
-      setError("Missing event information");
-      return;
-    }
-
-    startScanner();
-
-    return () => {
-      isMounted.current = false;
-      if (videoRef.current?.srcObject) {
-        videoRef.current.srcObject.getTracks().forEach(track => track.stop());
-      }
-      clearInterval(scanInterval.current);
-      setIsScanning(false);
-      setCameraReady(false);
-    };
-  }, [eventId, eventQRCode, startScanner]);
-
-  // Continuous scanning
-  useEffect(() => {
-    if (isScanning && cameraReady) {
-      scanInterval.current = setInterval(handleScan, 500);
-    }
-    return () => clearInterval(scanInterval.current);
-  }, [isScanning, cameraReady, handleScan]);
+  const handleClose = () => {
+    cleanup();
+    onClose();
+  };
 
   const styles = {
-    container: {
-      display: "flex",
-      minHeight: "100vh",
-      backgroundColor: "#f8f9fa",
-      position: "relative",
-    },
-    mainContent: {
-      flex: 1,
-      padding: "2rem",
-      minHeight: "calc(100vh - 60px)",
-      display: "flex",
-      flexDirection: "column",
-      transition: "margin-left 0.3s ease",
-      marginLeft: sidebarVisible ? '250px' : '0'
-    },
-    scannerContainer: {
-      width: "100%",
-      maxWidth: "500px",
-      margin: "2rem auto",
-      position: "relative"
-    },
-    video: {
-      width: "100%",
-      border: "3px solid",
-      borderColor: success ? "#4CAF50" : error ? "#f44336" : "#3498db",
-      borderRadius: "8px",
-      boxShadow: "0 4px 8px rgba(0,0,0,0.1)"
-    },
     overlay: {
-      position: "absolute",
+      position: 'fixed',
       top: 0,
       left: 0,
       right: 0,
       bottom: 0,
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: "rgba(0,0,0,0.7)",
-      color: "white",
-      fontSize: "1.2rem"
+      backgroundColor: 'rgba(0, 0, 0, 0.9)',
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      justifyContent: 'center',
+      zIndex: 2000,
+      padding: '20px',
     },
-    successBox: {
-      backgroundColor: "#e8f5e9",
-      border: "2px solid #4CAF50",
-      borderRadius: "8px",
-      padding: "1rem",
-      margin: "1rem 0",
-      textAlign: "center"
+    scannerContainer: {
+      width: '100%',
+      maxWidth: '500px',
+      position: 'relative',
+      borderRadius: '12px',
+      overflow: 'hidden',
+      boxShadow: '0 0 30px rgba(255, 255, 255, 0.1)',
     },
-    errorBox: {
-      backgroundColor: "#ffebee",
-      border: "2px solid #f44336",
-      borderRadius: "8px",
-      padding: "1rem",
-      margin: "1rem 0",
-      textAlign: "center"
-    }
+    video: {
+      width: '100%',
+      height: 'auto',
+      display: hasPermission && !error ? 'block' : 'none',
+      objectFit: 'cover',
+    },
+    closeButton: {
+      position: 'absolute',
+      top: '15px',
+      right: '15px',
+      backgroundColor: '#e74c3c',
+      color: 'white',
+      border: 'none',
+      borderRadius: '50%',
+      width: '40px',
+      height: '40px',
+      fontSize: '20px',
+      cursor: 'pointer',
+      zIndex: 2001,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.3)',
+    },
+    errorContainer: {
+      backgroundColor: darkMode ? '#2c3e50' : '#ecf0f1',
+      padding: '20px',
+      borderRadius: '8px',
+      textAlign: 'center',
+      marginBottom: '20px',
+      color: darkMode ? '#ecf0f1' : '#2c3e50',
+      maxWidth: '400px',
+    },
+    errorText: {
+      marginBottom: '15px',
+      fontSize: '16px',
+      lineHeight: '1.4',
+    },
+    retryButton: {
+      padding: '10px 20px',
+      backgroundColor: '#3498db',
+      color: 'white',
+      border: 'none',
+      borderRadius: '4px',
+      cursor: 'pointer',
+      fontSize: '14px',
+      marginRight: '10px',
+    },
+    manualInputButton: {
+      padding: '10px 20px',
+      backgroundColor: '#95a5a6',
+      color: 'white',
+      border: 'none',
+      borderRadius: '4px',
+      cursor: 'pointer',
+      fontSize: '14px',
+    },
+    instructions: {
+      color: 'white',
+      textAlign: 'center',
+      marginTop: '20px',
+      fontSize: '16px',
+      backgroundColor: 'rgba(0, 0, 0, 0.7)',
+      padding: '15px',
+      borderRadius: '6px',
+      maxWidth: '400px',
+    },
+    scannerFrame: {
+      position: 'absolute',
+      top: '50%',
+      left: '50%',
+      transform: 'translate(-50%, -50%)',
+      width: '250px',
+      height: '250px',
+      border: '3px solid #3498db',
+      borderRadius: '12px',
+      boxShadow: '0 0 0 4000px rgba(0, 0, 0, 0.5)',
+      zIndex: 10,
+    },
+    scannerCorners: {
+      position: 'absolute',
+      top: '50%',
+      left: '50%',
+      transform: 'translate(-50%, -50%)',
+      width: '250px',
+      height: '250px',
+      zIndex: 11,
+    },
+    corner: {
+      position: 'absolute',
+      width: '30px',
+      height: '30px',
+      border: '4px solid #3498db',
+    },
+    cornerTopLeft: {
+      top: '0',
+      left: '0',
+      borderRight: 'none',
+      borderBottom: 'none',
+    },
+    cornerTopRight: {
+      top: '0',
+      right: '0',
+      borderLeft: 'none',
+      borderBottom: 'none',
+    },
+    cornerBottomLeft: {
+      bottom: '0',
+      left: '0',
+      borderRight: 'none',
+      borderTop: 'none',
+    },
+    cornerBottomRight: {
+      bottom: '0',
+      right: '0',
+      borderLeft: 'none',
+      borderTop: 'none',
+    },
+    loadingText: {
+      color: 'white',
+      textAlign: 'center',
+      fontSize: '18px',
+      marginBottom: '20px',
+    },
+    permissionPrompt: {
+      color: 'white',
+      textAlign: 'center',
+      fontSize: '18px',
+      marginBottom: '20px',
+    },
   };
 
   return (
-    <div style={styles.container}>
-      <Sidebar 
-        userType={userType}
-        onSignOut={onSignOut}
-        sidebarVisible={sidebarVisible}
-        setSidebarVisible={setSidebarVisible}
-      />
-
-      <div style={styles.mainContent}>
-        <h2>Event Check-In: {eventName || "Unknown Event"}</h2>
-        <p>Scan the event's QR code to check in as {userData.firstName} {userData.lastName}</p>
-        
-        {error && (
-          <div style={styles.errorBox}>
-            <p style={{ color: "#f44336", fontWeight: "bold" }}>Error: {error}</p>
+    <div style={styles.overlay}>
+      <button 
+        style={styles.closeButton}
+        onClick={handleClose}
+        aria-label="Close scanner"
+      >
+        ×
+      </button>
+      
+      {error ? (
+        <div style={styles.errorContainer}>
+          <div style={styles.errorText}>{error}</div>
+          <div>
+            <button 
+              style={styles.retryButton}
+              onClick={handleRetry}
+            >
+              Try Again
+            </button>
+            <button 
+              style={styles.manualInputButton}
+              onClick={handleClose}
+            >
+              Manual Input
+            </button>
           </div>
-        )}
-
-        {success && scanResult && (
-          <div style={styles.successBox}>
-            <h3 style={{ color: "#2e7d32" }}>Check-In Successful!</h3>
-            <p>User: {scanResult.userName}</p>
-            <p>Event: {scanResult.eventName}</p>
-            <p>Time: {scanResult.timestamp}</p>
-          </div>
-        )}
-
-        <div style={styles.scannerContainer}>
-          <video 
-            ref={videoRef}
-            style={styles.video}
-            muted
-            playsInline
-          />
-          
-          {(!cameraReady || isLoadingCamera) && (
-            <div style={styles.overlay}>
-              {isLoadingCamera ? "Initializing camera..." : "Processing..."}
-            </div>
-          )}
         </div>
-      </div>
+      ) : hasPermission === false ? (
+        <div style={styles.errorContainer}>
+          <div style={styles.errorText}>
+            Camera access denied. Please check your browser permissions and refresh the page.
+          </div>
+          <button 
+            style={styles.retryButton}
+            onClick={handleRetry}
+          >
+            Retry
+          </button>
+        </div>
+      ) : hasPermission === null ? (
+        <div style={styles.loadingText}>
+          Requesting camera access...
+        </div>
+      ) : (
+        <>
+          <div style={styles.scannerContainer}>
+            <div style={styles.scannerFrame}></div>
+            <div style={styles.scannerCorners}>
+              <div style={{...styles.corner, ...styles.cornerTopLeft}}></div>
+              <div style={{...styles.corner, ...styles.cornerTopRight}}></div>
+              <div style={{...styles.corner, ...styles.cornerBottomLeft}}></div>
+              <div style={{...styles.corner, ...styles.cornerBottomRight}}></div>
+            </div>
+            <video 
+              ref={videoRef} 
+              style={styles.video}
+              playsInline
+              muted
+              autoPlay
+            />
+            <canvas 
+              ref={canvasRef} 
+              style={{ display: 'none' }} 
+            />
+          </div>
+          
+          <div style={styles.instructions}>
+            <strong>Point your camera at a QR code</strong><br />
+            The code should contain a 6-character registration code
+          </div>
+        </>
+      )}
     </div>
   );
 };

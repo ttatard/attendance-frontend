@@ -15,13 +15,17 @@ const AccountPage = ({
   const [showEditModal, setShowEditModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showOrganizationModal, setShowOrganizationModal] = useState(false);
+  const [showQRModal, setShowQRModal] = useState(false);
   const [showSuccessNotification, setShowSuccessNotification] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [enrolledOrganization, setEnrolledOrganization] = useState(null);
+  const [enrolledOrganizations, setEnrolledOrganizations] = useState([]);
   const [currentOrganization, setCurrentOrganization] = useState(null);
   const [organizationMembers, setOrganizationMembers] = useState([]);
+  const [organizationMemberCount, setOrganizationMemberCount] = useState(0);
   const [loadingMembers, setLoadingMembers] = useState(false);
+  const [qrCodeUrl, setQrCodeUrl] = useState(null);
+  const [loadingQR, setLoadingQR] = useState(false);
   const [formData, setFormData] = useState({
     firstName: '',
     lastName: '',
@@ -66,7 +70,7 @@ const AccountPage = ({
 
   // Disable body scroll when modal is open
   useEffect(() => {
-    if (showEditModal || showPasswordModal || showOrganizationModal) {
+    if (showEditModal || showPasswordModal || showOrganizationModal || showQRModal) {
       document.body.style.overflow = 'hidden';
     } else {
       document.body.style.overflow = 'unset';
@@ -75,7 +79,7 @@ const AccountPage = ({
     return () => {
       document.body.style.overflow = 'unset';
     };
-  }, [showEditModal, showPasswordModal, showOrganizationModal]);
+  }, [showEditModal, showPasswordModal, showOrganizationModal, showQRModal]);
 
   // Success notification auto-hide effect
   useEffect(() => {
@@ -89,88 +93,105 @@ const AccountPage = ({
 
   // Fetch user data and organization info on component mount
   useEffect(() => {
-    // Replace the fetchUserData function in AccountPage.js with this fixed version
-
-const fetchUserData = async () => {
-  setLoading(true);
-  setError(null);
-  
-  try {
-    const token = localStorage.getItem('authToken');
-    if (!token) {
-      throw new Error('No authentication token found');
-    }
-
-    const response = await axios.get('http://localhost:8080/api/users/me', {
-      headers: {
-        Authorization: `Bearer ${token}`
-      }
-    });
-    
-    const { 
-      id, firstName, lastName, email, birthday, gender, accountType, 
-      ministry, apostolate, spouseName, address, createdAt, updatedAt,
-      enrolledOrganization 
-    } = response.data;
-    
-    const userData = {
-      id: id || null,
-      firstName: firstName || '',
-      lastName: lastName || '',
-      email: email || '',
-      birthday: birthday || null,
-      gender: gender ? gender.toLowerCase() : '',
-      accountType: accountType || 'USER',
-      ministry: ministry || '',
-      apostolate: apostolate || '',
-      spouseName: spouseName || '',
-      address: address || '',
-      createdAt: createdAt || null,
-      updatedAt: updatedAt || null
-    };
-    
-    setUserData(userData);
-    
-    setFormData({
-      firstName: firstName || '',
-      lastName: lastName || '',
-      birthday: birthday || '',
-      gender: gender ? gender.toLowerCase() : '',
-      ministry: ministry || '',
-      apostolate: apostolate || '',
-      spouseName: spouseName || '',
-      address: address || ''
-    });
-
-    // Set enrolled organization for regular users
-    if (enrolledOrganization) {
-      setEnrolledOrganization(enrolledOrganization);
-    }
-
-    // Fetch organization information for admin users
-    if (accountType === 'ADMIN') {
+    const fetchUserData = async () => {
+      setLoading(true);
+      setError(null);
+      
       try {
-        const orgResponse = await axios.get(`http://localhost:8080/api/organizers/by-user/${id}`, {
-          headers: { Authorization: `Bearer ${token}` }
+        const token = localStorage.getItem('authToken');
+        if (!token) {
+          throw new Error('No authentication token found');
+        }
+
+        const response = await axios.get('http://localhost:8080/api/users/me', {
+          headers: {
+            Authorization: `Bearer ${token}`
+          }
         });
-        setCurrentOrganization(orgResponse.data);
-      } catch (orgError) {
-        console.error('Error fetching admin organization:', orgError);
+        
+        const { 
+          id, userId, firstName, lastName, email, birthday, gender, accountType, 
+          ministry, apostolate, spouseName, address, createdAt, updatedAt,
+          enrolledOrganizations, qrCodeGenerated 
+        } = response.data;
+        
+        const userData = {
+          id: id || null,
+          userId: userId || null,
+          firstName: firstName || '',
+          lastName: lastName || '',
+          email: email || '',
+          birthday: birthday || null,
+          gender: gender ? gender.toLowerCase() : '',
+          accountType: accountType || 'USER',
+          ministry: ministry || '',
+          apostolate: apostolate || '',
+          spouseName: spouseName || '',
+          address: address || '',
+          createdAt: createdAt || null,
+          updatedAt: updatedAt || null,
+          qrCodeGenerated: qrCodeGenerated || false
+        };
+        
+        setUserData(userData);
+        
+        setFormData({
+          firstName: firstName || '',
+          lastName: lastName || '',
+          birthday: birthday || '',
+          gender: gender ? gender.toLowerCase() : '',
+          ministry: ministry || '',
+          apostolate: apostolate || '',
+          spouseName: spouseName || '',
+          address: address || ''
+        });
+
+        // Set enrolled organizations for regular users
+        if (enrolledOrganizations) {
+          setEnrolledOrganizations(enrolledOrganizations);
+        }
+
+        // Fetch organization information for admin users
+        if (accountType === 'ADMIN') {
+          try {
+            const orgResponse = await axios.get(`http://localhost:8080/api/organizers/by-user/${id}`, {
+              headers: { Authorization: `Bearer ${token}` }
+            });
+            setCurrentOrganization(orgResponse.data);
+            
+            // Fetch member count for the organization
+            try {
+              const membersResponse = await axios.get('http://localhost:8080/api/users', {
+                headers: { Authorization: `Bearer ${token}` }
+              });
+              
+              const members = membersResponse.data.filter(user => 
+                user.enrolledOrganizations && 
+                user.enrolledOrganizations.some(org => org.id === orgResponse.data.id)
+              );
+              
+              setOrganizationMemberCount(members.length);
+            } catch (err) {
+              console.error('Error fetching member count:', err);
+              setOrganizationMemberCount(0);
+            }
+          } catch (orgError) {
+            console.error('Error fetching admin organization:', orgError);
+          }
+        }
+        
+      } catch (err) {
+        console.error('Error fetching user data:', err);
+        setError('Failed to load user data. Please try refreshing the page.');
+        
+        if (err.response?.status === 401) {
+          localStorage.removeItem('authToken');
+          navigate('/');
+        }
+      } finally {
+        setLoading(false);
       }
-    }
-    
-  } catch (err) {
-    console.error('Error fetching user data:', err);
-    setError('Failed to load user data. Please try refreshing the page.');
-    
-    if (err.response?.status === 401) {
-      localStorage.removeItem('authToken');
-      navigate('/');
-    }
-  } finally {
-    setLoading(false);
-  }
-};
+    };
     
     fetchUserData();
   }, []);
@@ -188,11 +209,12 @@ const fetchUserData = async () => {
       
       // Filter users enrolled in this organization
       const members = response.data.filter(user => 
-        user.enrolledOrganization && 
-        user.enrolledOrganization.id === currentOrganization.id
+        user.enrolledOrganizations && 
+        user.enrolledOrganizations.some(org => org.id === currentOrganization.id)
       );
       
       setOrganizationMembers(members);
+      setOrganizationMemberCount(members.length);
     } catch (err) {
       console.error('Error fetching organization members:', err);
       setError('Failed to load organization members');
@@ -201,10 +223,55 @@ const fetchUserData = async () => {
     }
   };
 
+  // Fetch QR Code
+  const fetchQRCode = async () => {
+    if (!userData?.userId) return;
+    
+    setLoadingQR(true);
+    try {
+      const token = localStorage.getItem('authToken');
+      const response = await axios.get(`http://localhost:8080/api/users/${userData.userId}/qr-code`, {
+        headers: { Authorization: `Bearer ${token}` },
+        responseType: 'blob'
+      });
+      
+      const qrBlob = new Blob([response.data], { type: 'image/png' });
+      const qrUrl = URL.createObjectURL(qrBlob);
+      setQrCodeUrl(qrUrl);
+      
+      // Update user data to reflect QR code is now generated
+      setUserData(prev => ({ ...prev, qrCodeGenerated: true }));
+      
+    } catch (err) {
+      console.error('Error fetching QR code:', err);
+      setError('Failed to generate QR code');
+    } finally {
+      setLoadingQR(false);
+    }
+  };
+
   const handleOrganizationClick = () => {
     if (userData.accountType === 'ADMIN' && currentOrganization) {
       fetchOrganizationMembers();
       setShowOrganizationModal(true);
+    }
+  };
+
+  const handleQRCodeClick = () => {
+    setShowQRModal(true);
+    if (!qrCodeUrl && userData?.userId) {
+      fetchQRCode();
+    }
+  };
+
+  const downloadQRCode = () => {
+    if (qrCodeUrl && userData?.userId) {
+      const link = document.createElement('a');
+      link.href = qrCodeUrl;
+      link.download = `qr-code-${userData.userId}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
     }
   };
 
@@ -263,10 +330,15 @@ const fetchUserData = async () => {
         }
       });
       
-      const { id, firstName, lastName, email, birthday, gender, accountType, ministry, apostolate, spouseName, address, createdAt, updatedAt } = response.data;
+      const { 
+        id, userId, firstName, lastName, email, birthday, gender, accountType, 
+        ministry, apostolate, spouseName, address, createdAt, updatedAt,
+        enrolledOrganizations 
+      } = response.data;      
       
       const updatedUserData = {
         id,
+        userId,
         firstName,
         lastName,
         email,
@@ -278,7 +350,8 @@ const fetchUserData = async () => {
         spouseName,
         address,
         createdAt,
-        updatedAt
+        updatedAt,
+        qrCodeGenerated: userData.qrCodeGenerated
       };
       
       setUserData(updatedUserData);
@@ -531,11 +604,33 @@ const fetchUserData = async () => {
       fontSize: '0.9rem',
       color: darkMode ? '#b0b0b0' : '#7f8c8d',
     },
+    memberCount: {
+      marginTop: '0.5rem',
+      padding: '0.25rem 0.5rem',
+      backgroundColor: darkMode ? '#64b5f6' : '#3498db',
+      color: 'white',
+      borderRadius: '4px',
+      fontSize: '0.8rem',
+      display: 'inline-block',
+    },
     clickHint: {
       fontSize: '0.8rem',
       color: darkMode ? '#888' : '#999',
       fontStyle: 'italic',
       marginTop: '0.5rem',
+    },
+    qrCodeButton: {
+      backgroundColor: darkMode ? '#4caf50' : '#27ae60',
+      color: 'white',
+      border: 'none',
+      padding: '0.75rem 1.5rem',
+      borderRadius: '6px',
+      cursor: 'pointer',
+      fontSize: '1rem',
+      fontWeight: '600',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.5rem',
     },
     buttonGroup: {
       display: 'flex',
@@ -830,9 +925,41 @@ const fetchUserData = async () => {
       color: darkMode ? '#b0b0b0' : '#7f8c8d',
       fontSize: '0.9rem',
     },
+    qrContainer: {
+      textAlign: 'center',
+      padding: '20px',
+    },
+    qrCodeImage: {
+      maxWidth: '100%',
+      height: 'auto',
+      border: '2px solid #ddd',
+      borderRadius: '8px',
+      marginBottom: '20px',
+    },
+    qrCodeActions: {
+      display: 'flex',
+      gap: '10px',
+      justifyContent: 'center',
+      flexWrap: 'wrap',
+    },
+    downloadButton: {
+      backgroundColor: darkMode ? '#4caf50' : '#27ae60',
+      color: 'white',
+      border: 'none',
+      padding: '10px 20px',
+      borderRadius: '6px',
+      cursor: 'pointer',
+      fontSize: '0.95rem',
+      fontWeight: '600',
+    },
+    qrLoadingText: {
+      textAlign: 'center',
+      padding: '40px',
+      color: darkMode ? '#b0b0b0' : '#7f8c8d',
+    },
   };
 
-  if (loading && !showEditModal && !showPasswordModal && !showOrganizationModal) {
+  if (loading && !showEditModal && !showPasswordModal && !showOrganizationModal && !showQRModal) {
     return <div style={styles.loadingContainer}>Loading user data...</div>;
   }
 
@@ -905,10 +1032,11 @@ const fetchUserData = async () => {
                   {userData.firstName || 'Unknown'} {userData.lastName || 'User'}
                 </h2>
                 <p style={styles.accountRole}>
-                  {userData.accountType === 'ADMIN' ? 'Administrator' : 'User'}
+                  {userData.accountType === 'ADMIN' ? 'Administrator' : 
+                   userData.accountType === 'SYSTEM_OWNER' ? 'System Owner' : 'User'}
                 </p>
                 <p style={styles.accountId}>
-                  User ID: #{userData.id || 'N/A'}
+                  User ID: #{userData.userId || 'N/A'}
                 </p>
               </div>
             </div>
@@ -923,9 +1051,11 @@ const fetchUserData = async () => {
                 <span style={styles.detailValue}>
                   <span style={{
                     ...styles.accountTypeBadge,
-                    backgroundColor: userData.accountType === 'ADMIN' ? '#e74c3c' : '#3498db'
+                    backgroundColor: userData.accountType === 'ADMIN' ? '#e74c3c' : 
+                                   userData.accountType === 'SYSTEM_OWNER' ? '#9b59b6' : '#3498db'
                   }}>
-                    {userData.accountType === 'ADMIN' ? 'Administrator' : 'User'}
+                    {userData.accountType === 'ADMIN' ? 'Administrator' : 
+                     userData.accountType === 'SYSTEM_OWNER' ? 'System Owner' : 'User'}
                   </span>
                 </span>
               </div>
@@ -971,7 +1101,7 @@ const fetchUserData = async () => {
               {/* Organization Information */}
               <div style={styles.detailRow}>
                 <span style={styles.detailLabel}>
-                  {userData.accountType === 'ADMIN' ? 'My Organization:' : 'Enrolled Organization:'}
+                  {userData.accountType === 'ADMIN' ? 'My Organization:' : 'Enrolled Organizations:'}
                 </span>
                 <span style={styles.detailValue}>
                   {userData.accountType === 'ADMIN' ? (
@@ -985,6 +1115,11 @@ const fetchUserData = async () => {
                         </div>
                         <div style={styles.organizationDetails}>
                           ID: {currentOrganization.id}
+                          {organizationMemberCount > 0 && (
+                            <span style={styles.memberCount}>
+                              {organizationMemberCount} member{organizationMemberCount !== 1 ? 's' : ''}
+                            </span>
+                          )}
                         </div>
                         <div style={styles.clickHint}>
                           Click to view members
@@ -994,14 +1129,23 @@ const fetchUserData = async () => {
                       'No organization found'
                     )
                   ) : (
-                    enrolledOrganization ? (
+                    enrolledOrganizations && enrolledOrganizations.length > 0 ? (
                       <div style={styles.organizationCard}>
-                        <div style={styles.organizationName}>
-                          {enrolledOrganization.organizationName || 'Unnamed Organization'}
-                        </div>
-                        <div style={styles.organizationDetails}>
-                          Organization ID: {enrolledOrganization.id}
-                        </div>
+                        {enrolledOrganizations.map(org => (
+                          <div key={org.id} style={{marginBottom: '1rem'}}>
+                            <div style={styles.organizationName}>
+                              {org.organizationName || 'Unnamed Organization'}
+                            </div>
+                            <div style={styles.organizationDetails}>
+                              Organization ID: {org.id}
+                              {org.enrolledUsersCount > 0 && (
+                                <span style={styles.memberCount}>
+                                  {org.enrolledUsersCount} member{org.enrolledUsersCount !== 1 ? 's' : ''}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     ) : (
                       'Not enrolled in any organization'
@@ -1038,6 +1182,13 @@ const fetchUserData = async () => {
                 >
                   Change Password
                 </button>
+                <button
+                  onClick={handleQRCodeClick}
+                  style={styles.qrCodeButton}
+                  disabled={loading}
+                >
+                  {userData.qrCodeGenerated ? 'View QR Code' : 'Generate QR Code'}
+                </button>
               </div>
             </div>
           </div>
@@ -1059,6 +1210,63 @@ const fetchUserData = async () => {
           <p>© {new Date().getFullYear()} Attendance App</p>
         </div>
       </div>
+
+      {/* QR Code Modal */}
+      {showQRModal && (
+        <div style={styles.modalOverlay}>
+          <div style={styles.modalContent}>
+            <div style={styles.modalHeader}>
+              <h2 style={styles.modalTitle}>Your QR Code</h2>
+              <button 
+                onClick={() => setShowQRModal(false)}
+                style={styles.modalCloseButton}
+              >
+                &times;
+              </button>
+            </div>
+            
+            <div style={styles.qrContainer}>
+              {loadingQR ? (
+                <div style={styles.qrLoadingText}>
+                  Generating your QR code...
+                </div>
+              ) : qrCodeUrl ? (
+                <>
+                  <img 
+                    src={qrCodeUrl} 
+                    alt="User QR Code" 
+                    style={styles.qrCodeImage}
+                  />
+                  <p style={{color: darkMode ? '#b0b0b0' : '#7f8c8d', marginBottom: '20px'}}>
+                    This QR code contains your user information for easy check-in at events.
+                  </p>
+                  <div style={styles.qrCodeActions}>
+                    <button
+                      onClick={downloadQRCode}
+                      style={styles.downloadButton}
+                    >
+                      Download QR Code
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div style={styles.qrLoadingText}>
+                  Failed to load QR code. Please try again.
+                </div>
+              )}
+            </div>
+            
+            <div style={styles.modalButtonGroup}>
+              <button
+                onClick={() => setShowQRModal(false)}
+                style={styles.modalCancelButton}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Organization Members Modal */}
       {showOrganizationModal && (
